@@ -1,11 +1,14 @@
 """Analyze the sample week and simulate one week of passive trading in Jita 4-4.
 
 Usage: analyze.py [DIR]   (DIR contains hist/ and jita/, default: data)
+If DIR/character.json exists (see character.py), your own fees are added.
 """
 
 import glob
+import json
 import sys
 from datetime import date
+from pathlib import Path
 
 import polars as pl
 
@@ -36,6 +39,15 @@ STRATEGIES = {
 def net_margin(buy, sell, tax, broker):
     """Return per ISK spent, after sales tax and both broker fees."""
     return sell * (1 - tax - broker) / (buy * (1 + broker)) - 1
+
+
+def load_fees(folder):
+    """Fee scenarios to compare, starting with your character if it is known."""
+    path = Path(folder) / "character.json"
+    if not path.exists():
+        return SKILLS
+    character = json.loads(path.read_text())
+    return {"You": (character["sales_tax"], character["broker_fee"]), **SKILLS}
 
 
 def load_history(folder):
@@ -219,7 +231,7 @@ def simulate(prices, fills, tax, broker, min_isk, max_margin):
     ).row(0, named=True)
 
 
-def report_market(history, liquid, orders, prices, fills, vanished):
+def report_market(fees, history, liquid, orders, prices, fills, vanished):
     def units(frame, column, name):
         return frame.group_by("type_id").agg(pl.col(column).sum().alias(name))
 
@@ -266,7 +278,7 @@ def report_market(history, liquid, orders, prices, fills, vanished):
     levels = (0, 0.05, 0.1, 0.2)
     print("\n   Items whose margin after fees is above:")
     print(" " * 18 + "".join(f"{level:>7.0%}" for level in levels))
-    for name, (tax, broker) in SKILLS.items():
+    for name, (tax, broker) in fees.items():
         margins = (
             prices.with_columns(
                 margin=net_margin(pl.col("best_buy"), pl.col("best_sell"), tax, broker)
@@ -278,7 +290,7 @@ def report_market(history, liquid, orders, prices, fills, vanished):
         print(f"   {name:<15}{counts}")
 
 
-def report_simulation(prices, cautious, optimistic):
+def report_simulation(fees, prices, cautious, optimistic):
     print("\n2. ONE WEEK OF TRADING (simulated, million ISK)")
     print(
         f"   Monday: place buy orders for up to {ITEMS_TO_BUY} items, at most "
@@ -286,8 +298,8 @@ def report_simulation(prices, cautious, optimistic):
         "   Midweek: put what was bought up for sale. Prices are never updated.\n"
         f"   Assumes we get {CAPTURE:.0%} of the trades seen at our price or worse."
     )
-    for skills, (tax, broker) in SKILLS.items():
-        print(f"\n   {skills.upper()} (sales tax {tax:.2%}, broker fee {broker:.1%})")
+    for skills, (tax, broker) in fees.items():
+        print(f"\n   {skills.upper()} (sales tax {tax:.2%}, broker fee {broker:.2%})")
         print(
             f"   {'How items are chosen':<29}{'Case':<12}{'Items':>5}{'Ordered':>9}"
             f"{'Bought':>8}{'Resold':>8}{'RESULT':>9}"
@@ -324,8 +336,9 @@ def main():
     vanished = find_vanished(orders)
     cautious = fills.filter(pl.col("location_id") == JITA)
     optimistic = pl.concat([fills, vanished_as_fills(vanished, prices)])
-    report_market(history, liquid, orders, prices, fills, vanished)
-    report_simulation(prices, cautious, optimistic)
+    fees = load_fees(folder)
+    report_market(fees, history, liquid, orders, prices, fills, vanished)
+    report_simulation(fees, prices, cautious, optimistic)
 
 
 if __name__ == "__main__":
